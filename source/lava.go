@@ -2,7 +2,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"math/rand"
 	"sync"
@@ -109,13 +108,13 @@ func (v *lavaAnimator) frame(now time.Time, bands [8]float64, count int, panel b
 		if val > 1 {
 			val = 1
 		}
-		return 0.08 + 0.92*math.Pow(val, 1.10)
+		return 0.12 + 0.88*math.Pow(val, 0.95)
 	}
 	amps := [3]float64{groupAmp(low, peakLow), groupAmp(mid, peakMid), groupAmp(high, peakHigh)}
 
 	bg := [3]float64{0, 1.0 / 255, 30.0 / 255}
 	const spots = 5
-	v.colorPos += dt * (0.016 + 0.020*v.energy)
+	v.colorPos += dt * (0.040 + 0.065*v.energy)
 	v.colorPos -= math.Floor(v.colorPos)
 	accum := make([][3]float64, count)
 	bgGain := 0.86 + 0.14*math.Min(1, v.energy*1.4)
@@ -126,24 +125,30 @@ func (v *lavaAnimator) frame(now time.Time, bands [8]float64, count int, panel b
 	}
 
 	if panel && count == len(station2LEDPositions) {
+		breath := 0.92 + 0.08*math.Sin(v.t*2.3)
 		for j := 0; j < spots; j++ {
 			grp := j % 3
 			amp := amps[grp]
+			phase := v.phase[j%8]
 			// Spot 0 is the livelier percussion/drum spot: it follows the
-			// sharpest peak across bands and pulses a bit stronger and faster.
+			// sharpest peak across bands and pulses stronger and faster.
 			if j == 0 {
-				amp = 0.08 + 0.92*math.Min(1, v.drum)
+				amp = 0.14 + 0.86*math.Min(1, v.drum)
 			}
-			// Size follows the slow global energy, with a gentle per-spot pulse.
-			radius := 0.15 + 0.09*math.Min(1, v.energy*1.2) + 0.025*amp
+			// Lava pools are large and keep swelling with the energy and the
+			// beat, instead of sitting as small fixed dots on the ring.
+			radius := 0.24 + 0.11*math.Min(1, v.energy*1.15) + 0.055*amp
+			radius += 0.028 * math.Sin(v.t*1.45+phase)
 			if j == 0 {
-				radius += 0.035 * amp
+				radius += 0.05 * amp
 			}
-			angX := v.t*0.17*v.speed[j%8] + v.phase[j%8]
-			angY := v.t*0.13*v.speed[(j+3)%8] + v.phase[(j+5)%8]
-			cx := 0.50 + 0.34*math.Sin(angX)
-			cy := 0.50 + 0.34*math.Cos(angY)
-			col := lavaColor(lavaPalette, v.colorPos+float64(j)*0.29+float64(grp)*0.11)
+			sp := v.speed[j%8]
+			angX := v.t*0.37*sp + phase
+			angY := v.t*0.31*v.speed[(j+3)%8] + v.phase[(j+5)%8]
+			cx := 0.50 + 0.35*math.Sin(angX) + 0.04*math.Sin(v.t*1.1+phase)
+			cy := 0.50 + 0.35*math.Cos(angY) + 0.04*math.Cos(v.t*0.95+v.phase[(j+2)%8])
+			col := lavaColor(lavaPalette, v.colorPos+float64(j)*0.27+float64(grp)*0.09)
+			glow := breath * (0.86 + 0.14*math.Sin(v.t*2.7+phase*1.7))
 			for i := 0; i < count && i < len(station2LEDPositions); i++ {
 				if i == 88 {
 					continue
@@ -155,7 +160,7 @@ func (v *lavaAnimator) frame(now time.Time, bands [8]float64, count int, panel b
 				}
 				w := 1 - d/radius
 				w = w * w * (3 - 2*w)
-				w *= amp
+				w *= amp * glow
 				accum[i][0] += col[0] * w
 				accum[i][1] += col[1] * w
 				accum[i][2] += col[2] * w
@@ -208,7 +213,21 @@ func (v *lavaAnimator) frame(now time.Time, bands [8]float64, count int, panel b
 				rgb[ch] = math.Min(rgb[ch], ceiling)
 			}
 		}
-		out[i] = fmt.Sprintf("#%02X%02X%02X", lavaByte(rgb[0]), lavaByte(rgb[1]), lavaByte(rgb[2]))
+		out[i] = lavaHexColor(lavaByte(rgb[0]), lavaByte(rgb[1]), lavaByte(rgb[2]))
 	}
 	return out
+}
+
+const lavaHexDigits = "0123456789ABCDEF"
+
+func lavaHexColor(r, g, b int) string {
+	var buf [7]byte
+	buf[0] = '#'
+	buf[1] = lavaHexDigits[(r>>4)&15]
+	buf[2] = lavaHexDigits[r&15]
+	buf[3] = lavaHexDigits[(g>>4)&15]
+	buf[4] = lavaHexDigits[g&15]
+	buf[5] = lavaHexDigits[(b>>4)&15]
+	buf[6] = lavaHexDigits[b&15]
+	return string(buf[:])
 }

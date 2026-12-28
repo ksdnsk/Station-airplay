@@ -415,6 +415,15 @@ func (c *sharedController) speechTransport(ctx context.Context, e speechEvent, n
 	// A repeated final must not migrate to the next sender, including
 	// when the first event arrived in the middle of a handover.
 	c.seen[e.RequestID] = now
+	// Alice can start her own player while she is still speaking the final
+	// ASR. Enqueue a non-blocking pause before CANCEL_DIALOG and the sender
+	// command so the stock player does not overlap AirPlay during the
+	// 0.5-1 s that a Luna native-player request may take on a busy station.
+	if c.cfg.NativePlayer && c.native != nil && !orionDevice(c.device) {
+		if nowErr := c.native.PauseNow(); nowErr != nil {
+			aliceButtonDebug("native: early pause-now failed: %v", nowErr)
+		}
+	}
 	// Classic may stop sending audio just before its Pause final. A
 	// matching, available remote can still confirm that pause. Other
 	// commands require playback or an existing resume window.
@@ -642,9 +651,11 @@ func (c *sharedController) stopButtonSuppression() {
 }
 
 func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr error) {
-	c.ledPlay.Store(false)
+	// Do not close the animation gates up front: this tick may spend 250-400 ms
+	// in native volume and receiver calls, and clearing the gates here froze
+	// the spectrum for most of every tick. Each branch below sets the final
+	// gates once the session state is known.
 	started := time.Now()
-	c.ledSolid.Store(false)
 	// Ducking is a stream-gain lease, not station state. Renew or release it
 	// before State so an unresponsive property read cannot outlive the lease.
 	duckErr := c.refreshDucking(ctx, now)
@@ -674,6 +685,8 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 			aliceButtonDebug("state: cached receiver state age=%s: %v", now.Sub(c.lastStateAt).Round(time.Millisecond), err)
 		case c.stateFailures < 3:
 			// Keep the previous session flags until the failure repeats.
+			c.ledPlay.Store(false)
+			c.ledSolid.Store(false)
 			return err
 		default:
 			c.receiverLost(ctx, now)
@@ -684,6 +697,8 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 	}
 	c.buttonSession.Store(s.Client != "" && s.Available)
 	if !validDB(s.DB) {
+		c.ledPlay.Store(false)
+		c.ledSolid.Store(false)
 		return errors.New("invalid AirPlay volume")
 	}
 	if !stale {
@@ -738,6 +753,8 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 		}
 	}
 	if !c.active {
+		c.ledPlay.Store(false)
+		c.ledSolid.Store(false)
 		c.volumeReady = false
 		c.remotePending = false
 		c.ledSuspended = false
@@ -831,15 +848,15 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 	// Alice speaks again.
 	fresh := now.Before(c.speechFreshUntil) || c.active || leased
 	ledAllowed := c.cfg.LEDs && c.rendererUpdate == nil && c.ledCount > 0 && c.aliceIdle && fresh && !c.ledSuspended && !now.Before(c.ledQuietUntil)
+	if !ledAllowed {
+		c.ledPlay.Store(false)
+		c.ledSolid.Store(false)
+	}
 	if leased && !ledAllowed {
 		c.releaseRing(ctx)
 		c.ledOwned, c.ledState = false, ""
 	}
 	if ledAllowed {
-		if c.spectrum != nil && !c.ledFailed.Load() {
-			c.ledSolid.Store(true)
-		}
-
 		state := "playing"
 		if !s.Active || now.Before(c.pausedUntil) {
 			state = "paused"
@@ -861,6 +878,15 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 			c.ledState = "playing"
 			c.ledRefreshAt = now.Add(100 * time.Millisecond)
 			return errors.Join(playbackErr, nativeErr, volumeErr)
+		}
+		// Solid indication is the fallback, not a prelude to the spectrum:
+		// switching it on before spectrum.playing(now) let the animator catch
+		// the flag while that call waited on the audio lock and flash every LED.
+		c.ledPlay.Store(false)
+		if c.spectrum != nil && !c.ledFailed.Load() {
+			c.ledSolid.Store(true)
+		} else {
+			c.ledSolid.Store(false)
 		}
 		if indication {
 			// Framebuffer rings paint a whole frame. The spectrum tap owns the
@@ -924,6 +950,8 @@ func (c *sharedController) receiverLost(ctx context.Context, now time.Time) {
 	c.playbackPausedNative, c.playbackRetryAt = false, time.Time{}
 	c.releaseNative()
 	c.duckUntil = time.Time{} // the receiver expires the last gain lease itself
+	c.ledPlay.Store(false)
+	c.ledSolid.Store(false)
 	c.ledMu.Lock()
 	defer c.ledMu.Unlock()
 	if _, leased := c.station.(ringReleaser); leased {

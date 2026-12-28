@@ -37,6 +37,7 @@ const (
 type framebufferLED struct {
 	mu            sync.Mutex
 	file          *os.File
+	pixels        []byte
 	bytesPerPixel int
 	lastFrame     []byte
 	pid, tid      int
@@ -284,18 +285,28 @@ func station2CalmFrame(level uint8) []byte {
 }
 
 func station2FrameFromColors(colors []string) ([]byte, error) {
-	if len(colors) != station2LEDs {
-		return nil, fmt.Errorf("Station 2 needs %d LED colours, got %d", station2LEDs, len(colors))
-	}
-	frame := make([]byte, 0, station2LEDs*3)
-	for _, color := range colors {
-		r, g, b, err := parseStation2Color(color)
-		if err != nil {
-			return nil, err
-		}
-		frame = append(frame, r, g, b)
+	frame := make([]byte, station2LEDs*3)
+	if err := station2FrameInto(frame, colors); err != nil {
+		return nil, err
 	}
 	return frame, nil
+}
+
+func station2FrameInto(frame []byte, colors []string) error {
+	if len(colors) != station2LEDs {
+		return fmt.Errorf("Station 2 needs %d LED colours, got %d", station2LEDs, len(colors))
+	}
+	if len(frame) != station2LEDs*3 {
+		return fmt.Errorf("unexpected Station 2 LED frame length %d", len(frame))
+	}
+	for i, color := range colors {
+		r, g, b, err := parseStation2Color(color)
+		if err != nil {
+			return err
+		}
+		frame[i*3], frame[i*3+1], frame[i*3+2] = r, g, b
+	}
+	return nil
 }
 
 func parseStation2Color(value string) (byte, byte, byte, error) {
@@ -313,17 +324,24 @@ func (f *framebufferLED) encodeRGB(frame []byte) ([]byte, error) {
 	if len(frame) != station2LEDs*3 {
 		return nil, fmt.Errorf("unexpected Station 2 LED frame length %d", len(frame))
 	}
-	pixels := make([]byte, 0, station2LEDs*f.bytesPerPixel)
-	for i := 0; i < len(frame); i += 3 {
-		r, g, b := frame[i], frame[i+1], frame[i+2]
-		if f.bytesPerPixel == 4 {
+	step := f.bytesPerPixel
+	if step != 3 && step != 4 {
+		return nil, fmt.Errorf("unsupported Station 2 pixel size %d", step)
+	}
+	need := station2LEDs * step
+	if cap(f.pixels) < need {
+		f.pixels = make([]byte, need)
+	}
+	pixels := f.pixels[:need]
+	for i := 0; i < station2LEDs; i++ {
+		src, dst := i*3, i*step
+		pixels[dst], pixels[dst+1], pixels[dst+2] = frame[src], frame[src+1], frame[src+2]
+		if step == 4 {
 			// The LED panel is 84 RGBW dies plus the logo row: the FPGA takes
 			// the four pixel bytes as R, G, B, W, not as little-endian XRGB.
 			// Writing 0xff into the fourth byte lit the white die at full
 			// power and washed every colour out; the stock animator keeps it 0.
-			pixels = append(pixels, r, g, b, 0x00)
-		} else {
-			pixels = append(pixels, r, g, b)
+			pixels[dst+3] = 0x00
 		}
 	}
 	return pixels, nil
@@ -347,7 +365,7 @@ func (f *framebufferLED) writeLocked(frame []byte) error {
 	if n != len(pixels) {
 		return io.ErrShortWrite
 	}
-	f.lastFrame = pixels
+	f.lastFrame = append(f.lastFrame[:0], pixels...)
 	return nil
 }
 
@@ -374,8 +392,8 @@ func (f *framebufferLED) Show(_ context.Context, state string, level uint8) erro
 // Colors paints one colour per LED. The spectrum tap owns this path at 10 Hz
 // while a track is playing.
 func (f *framebufferLED) Colors(_ context.Context, colors []string) error {
-	frame, err := station2FrameFromColors(colors)
-	if err != nil {
+	var frame [station2LEDs * 3]byte
+	if err := station2FrameInto(frame[:], colors); err != nil {
 		return err
 	}
 	f.mu.Lock()
@@ -386,7 +404,7 @@ func (f *framebufferLED) Colors(_ context.Context, colors []string) error {
 	if err := f.ensureLocked(); err != nil {
 		return err
 	}
-	return f.writeLocked(frame)
+	return f.writeLocked(frame[:])
 }
 
 // Preview paints a static frame for the calibration panel. The preview owns

@@ -37,6 +37,10 @@ func spectrumLEDLevel(cfg controlsConfig) uint8 {
 // what the station's LED API accepts.
 const animationInterval = 50 * time.Millisecond
 
+// Station 2's framebuffer is refreshed directly while led-animator is parked;
+// 16 ms gives the motion a smooth 60 Hz cadence instead of visible 20 Hz steps.
+const station2AnimationInterval = 16 * time.Millisecond
+
 // blendFrames eases from the shown frame towards the next one, so a cover
 // change or a band jump does not flash.
 func blendFrames(shown, next []string, factor float64) []string {
@@ -88,7 +92,11 @@ func hexValue(c byte) int {
 }
 
 func runSpectrumLEDs(ctx context.Context, c *sharedController, tap *spectrumTap, _ uint8) {
-	ticker := time.NewTicker(animationInterval)
+	interval := animationInterval
+	if c.device.Model == "yandexstation_2" {
+		interval = station2AnimationInterval
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var lastErr time.Time
 	var shown []string
@@ -121,9 +129,7 @@ func runSpectrumLEDs(ctx context.Context, c *sharedController, tap *spectrumTap,
 				c.ledMu.Unlock()
 				continue
 			}
-			if len(shown) != len(colors) || tap.lavaActive() {
-				// Lava already smooths its motion; blending its frames again
-				// adds visible lag. Other modes keep the easing filter.
+			if len(shown) != len(colors) {
 				shown = append([]string(nil), colors...)
 			} else {
 				shown = blendFrames(shown, colors, .45)

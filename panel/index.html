@@ -30,7 +30,7 @@
 <label class="fld">Режим индикации <select id="spectrum-mode" class="in"><option value="palette">Обложка и спектр</option><option value="lava">Лава · цветные пятна</option><option value="eq">Эквалайзер: бас / середина / верх</option></select></label>
 <label class="fld">Интенсивность эквалайзера <input id="eq-intensity" type="range" min="0.3" max="2" step="0.05" value="1" class="in"><output id="eq-intensity-value"></output></label>
 <button id="defaults" class="btn">Вернуть параметры модели</button>
-<p class="mut">Стоковая матрица Mini 2 и порядок каналов сохраняются. В диагностике предпросмотра виден уже подготовленный кадр, но оптику реальных LED экран не имитирует.</p>
+<p id="matrix-note" class="mut">Стоковая матрица модели <span id="matrix-model">Mini 2</span> и порядок каналов сохраняются. В диагностике предпросмотра виден уже подготовленный кадр, но оптику реальных LED экран не имитирует.</p>
 </section></div>
 <section class="card"><h2>Индикация сейчас</h2>
 <div id="live-strip"></div>
@@ -412,5 +412,7 @@ $('update').onclick=async()=>{
 };
 window.addEventListener('resize',paint);
 showVersions();
-(async()=>{try{const r=await fetch('/api/device');if(r.ok){const d=await r.json();model=d.model||'';$('device').textContent=model+(d.room?' · '+d.room:'');}}catch{}await loadPanel(true);})();
+(async()=>{try{const r=await fetch('/api/device');if(r.ok){const d=await r.json();model=d.model||'';$('device').textContent=model+(d.room?' · '+d.room:'');
+const modelNames={yandexmini_2:'Mini 2',yandexstation_2:'Станция 2',yandexmicro:'Station Lite',yandexplum:'Station Light 2',plum:'Station Light 2',yandexmidi:'Midi',yandexmini:'Mini',mango:'Station Street',yandexstation_3:'Станция 3',yandexmini3:'Mini 3',bergamot:'Mini 3',yandexmini_3_pro:'Mini 3 Pro'};
+const matrixModel=$('matrix-model');if(matrixModel)matrixModel.textContent=(modelNames[model]||model)+(modelNames[model]?' ('+model+')':'');}}catch{}await loadPanel(true);})();
 </script></body></html>
