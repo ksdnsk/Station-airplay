@@ -180,5 +180,7 @@ $('update').onclick=async()=>{
 };
 window.addEventListener('resize',paint);
 showVersions();
-(async()=>{try{const r=await fetch('/api/device');if(r.ok){const d=await r.json();model=d.model||'';$('device').textContent=model+(d.room?' · '+d.room:'');}}catch{}await loadPanel(true);})();
+(async()=>{try{const r=await fetch('/api/device');if(r.ok){const d=await r.json();model=d.model||'';$('device').textContent=model+(d.room?' · '+d.room:'');
+const modelNames={yandexmini_2:'Mini 2',yandexstation_2:'Станция 2',yandexmicro:'Station Lite',yandexplum:'Station Light 2',plum:'Station Light 2',yandexmidi:'Midi',yandexmini:'Mini',mango:'Station Street',yandexstation_3:'Станция 3',yandexmini3:'Mini 3',bergamot:'Mini 3',yandexmini_3_pro:'Mini 3 Pro'};
+const matrixModel=$('matrix-model');if(matrixModel)matrixModel.textContent=(modelNames[model]||model)+(modelNames[model]?' ('+model+')':'');}}catch{}await loadPanel(true);})();
 </script></body></html>
