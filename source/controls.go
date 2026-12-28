@@ -857,6 +857,7 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 		c.ledOwned, c.ledState = false, ""
 	}
 	if ledAllowed {
+		spectrumPlaying := c.spectrum != nil && c.spectrum.playing(now)
 		state := "playing"
 		if !s.Active || now.Before(c.pausedUntil) {
 			state = "paused"
@@ -869,7 +870,7 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 				level = 16 // retain the original opt-in default
 			}
 		}
-		if state == "playing" && c.cfg.useSpectrum() && c.spectrum != nil && !c.ledFailed.Load() && c.spectrum.playing(now) {
+		if state == "playing" && c.cfg.useSpectrum() && spectrumPlaying && !c.ledFailed.Load() {
 			// The dedicated animator paints at 20 Hz. The tick only publishes
 			// the gate and keeps the same ownership bookkeeping.
 			c.ledPlay.Store(true)
@@ -883,7 +884,10 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 		// switching it on before spectrum.playing(now) let the animator catch
 		// the flag while that call waited on the audio lock and flash every LED.
 		c.ledPlay.Store(false)
-		if c.spectrum != nil && !c.ledFailed.Load() {
+		// Indication stations own the paused frame through Indicate; enabling
+		// the animator's solid gate here raced with that write and flashed the
+		// whole ring. Non-indication models still use the solid artwork path.
+		if !indication && c.spectrum != nil && !c.ledFailed.Load() {
 			c.ledSolid.Store(true)
 		} else {
 			c.ledSolid.Store(false)
