@@ -415,15 +415,6 @@ func (c *sharedController) speechTransport(ctx context.Context, e speechEvent, n
 	// A repeated final must not migrate to the next sender, including
 	// when the first event arrived in the middle of a handover.
 	c.seen[e.RequestID] = now
-	// Alice can start her own player while she is still speaking the final
-	// ASR. Enqueue a non-blocking pause before CANCEL_DIALOG and the sender
-	// command so the stock player does not overlap AirPlay during the
-	// 0.5-1 s that a Luna native-player request may take on a busy station.
-	if c.cfg.NativePlayer && c.native != nil && !orionDevice(c.device) {
-		if nowErr := c.native.PauseNow(); nowErr != nil {
-			aliceButtonDebug("native: early pause-now failed: %v", nowErr)
-		}
-	}
 	// Classic may stop sending audio just before its Pause final. A
 	// matching, available remote can still confirm that pause. Other
 	// commands require playback or an existing resume window.
@@ -432,6 +423,15 @@ func (c *sharedController) speechTransport(ctx context.Context, e speechEvent, n
 	if err != nil {
 		aliceButtonDebug("speech: route=%s command=%s", route, command)
 		return err
+	}
+	// Alice can start her own player while she is still speaking the final
+	// ASR. Enqueue a non-blocking pause before CANCEL_DIALOG and the sender
+	// command so the stock player does not overlap AirPlay during the
+	// 0.5-1 s that a Luna native-player request may take on a busy station.
+	if c.cfg.NativePlayer && c.native != nil && !orionDevice(c.device) {
+		if nowErr := c.native.PauseNow(); nowErr != nil {
+			aliceButtonDebug("native: early pause-now failed: %v", nowErr)
+		}
 	}
 	if err = c.station.ClaimSpeech(ctx, e.RequestID); err != nil {
 		aliceButtonDebug("speech: route=%s command=%s claim=failed", route, command)
