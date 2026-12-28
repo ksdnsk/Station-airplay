@@ -857,9 +857,13 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 		c.ledOwned, c.ledState = false, ""
 	}
 	if ledAllowed {
-		spectrumPlaying := c.spectrum != nil && c.spectrum.playing(now)
+		useSpectrum := c.cfg.useSpectrum()
+		coverOnly := indication && !useSpectrum
+		// In cover-only mode there is no PCM tap to confirm a pause while
+		// the receiver still reports Active.
+		senderPaused := s.PlayerState == "Paused" || s.PlayerState == "Stopped"
 		state := "playing"
-		if !s.Active || now.Before(c.pausedUntil) {
+		if !s.Active || now.Before(c.pausedUntil) || (coverOnly && senderPaused) {
 			state = "paused"
 		}
 		level := currentLEDLevel(c.spectrum, c.cfg.LEDLevel)
@@ -870,34 +874,29 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 				level = 16 // retain the original opt-in default
 			}
 		}
-		if state == "playing" && c.cfg.useSpectrum() && spectrumPlaying && !c.ledFailed.Load() {
-			// The dedicated animator paints at 20 Hz. The tick only publishes
-			// the gate and keeps the same ownership bookkeeping.
-			c.ledPlay.Store(true)
-			c.ledSolid.Store(false)
+		// Give the animator sole ownership once its input is ready. A
+		// framebuffer in cover-only mode follows artwork without PCM; in
+		// spectrum modes it must stay dim until the first audio frame.
+		if state == "playing" && c.spectrum != nil && !c.ledFailed.Load() &&
+			((useSpectrum && c.spectrum.playing(now)) || (coverOnly && c.spectrum.hasArtwork())) {
+			c.ledPlay.Store(useSpectrum)
+			c.ledSolid.Store(coverOnly)
 			c.ledOwned = true
 			c.ledState = "playing"
 			c.ledRefreshAt = now.Add(100 * time.Millisecond)
 			return errors.Join(playbackErr, nativeErr, volumeErr)
 		}
-		// Solid indication is the fallback, not a prelude to the spectrum:
-		// switching it on before spectrum.playing(now) let the animator catch
-		// the flag while that call waited on the audio lock and flash every LED.
+		// Only non-framebuffer rings use artwork as a fallback.
 		c.ledPlay.Store(false)
-		// Indication stations own the paused frame through Indicate; enabling
-		// the animator's solid gate here raced with that write and flashed the
-		// whole ring. Non-indication models still use the solid artwork path.
-		if !indication && c.spectrum != nil && !c.ledFailed.Load() {
-			c.ledSolid.Store(true)
-		} else {
-			c.ledSolid.Store(false)
-		}
+		c.ledSolid.Store(!indication && c.spectrum != nil && !c.ledFailed.Load())
 		if indication {
-			// Framebuffer rings paint a whole frame. The spectrum tap owns the
-			// playing path; this steady fill covers connect, pause and the gap
-			// before the first audio frame.
 			if !c.ledOwned || c.ledState != state || !now.Before(c.ledRefreshAt) {
-				if err = ind.Indicate(ctx, state, level); err != nil {
+				// Drain any frame already past the animator's final gate check
+				// before painting the steady frame for pause or initial attach.
+				c.ledMu.Lock()
+				err = ind.Indicate(ctx, state, level)
+				c.ledMu.Unlock()
+				if err != nil {
 					if errors.Is(err, errFramebufferBusy) {
 						// The vendor LED thread could not be leased. Do not
 						// fight it with a write or paint over its animation.

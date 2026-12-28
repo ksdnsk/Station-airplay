@@ -345,6 +345,12 @@ func (t *spectrumTap) lavaActive() bool {
 	return t.lava != nil
 }
 
+func (t *spectrumTap) hasArtwork() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.haveCoverColor
+}
+
 func (t *spectrumTap) playing(now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
