@@ -288,6 +288,7 @@ type sharedController struct {
 	haveState                   bool
 	stateFailures               int
 	pausedUntil                 time.Time
+	resumePending               bool
 	duckUntil                   time.Time
 	ledOwned, ledSuspended      bool
 	ledState                    string
@@ -448,13 +449,7 @@ func (c *sharedController) speechTransport(ctx context.Context, e speechEvent, n
 		return err
 	}
 	aliceButtonDebug("speech: route=%s command=%s claim=ok dbus=ok", route, command)
-	if command == "Pause" {
-		c.pausedUntil = now.Add(30 * time.Minute)
-	} else {
-		// A resume/skip ends the paused window; otherwise a stale window would
-		// keep the indication (and the session) alive after the sender leaves.
-		c.pausedUntil = time.Time{}
-	}
+	c.recordTransport(command, now)
 	if c.cfg.NativePlayer && c.native != nil && command != "Pause" && !orionDevice(c.device) {
 		// Alice also acts on "continue"/"next" herself and can restart her own
 		// player next to AirPlay. Pause it immediately (Player Pause never
@@ -573,17 +568,20 @@ func (c *sharedController) button(ctx context.Context, now time.Time) error {
 	cmdErr := c.receiver.Command(ctx, command)
 	aliceButtonDebug("button: command=%s err=%v", command, cmdErr)
 	if cmdErr == nil {
-		// A sender that we paused is still a live AirPlay session: keep the
-		// indication lit and let the voice transport ("продолжить") resume it
-		// instead of letting Alice start her own player. The window is dropped
-		// as soon as the sender changes or its control channel disappears.
-		if command == "Pause" {
-			c.pausedUntil = now.Add(30 * time.Minute)
-		} else {
-			c.pausedUntil = time.Time{}
-		}
+		c.recordTransport(command, now)
 	}
 	return errors.Join(nativeErr, cmdErr)
+}
+
+// A local pause keeps the sender available for voice resume. A new voice
+// or button command supersedes any incomplete resume from the sender.
+func (c *sharedController) recordTransport(command string, now time.Time) {
+	c.resumePending = false
+	if command == "Pause" {
+		c.pausedUntil = now.Add(30 * time.Minute)
+	} else {
+		c.pausedUntil = time.Time{}
+	}
 }
 
 // buttonSuppression is the bounded cadence that keeps Quasar's own player
@@ -701,13 +699,18 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 		c.ledSolid.Store(false)
 		return errors.New("invalid AirPlay volume")
 	}
-	// A sender-side resume (MA UI, another remote) must release our local
-	// voice-pause window too; otherwise the ring stays on the calm paused frame
-	// for the rest of the 30-minute window while audio is already playing.
-	if !stale && now.Before(c.pausedUntil) && s.Active && s.PlayerState == "Playing" && c.lastState.PlayerState != "Playing" {
-		c.pausedUntil = time.Time{}
-	}
 	if !stale {
+		// Active and PlayerState come from separate D-Bus reads. Remember
+		// the transition to Playing until Active catches up. A repeated
+		// pre-pause Playing reply alone must not cancel a local pause.
+		if !now.Before(c.pausedUntil) || s.PlayerState != "Playing" {
+			c.resumePending = false
+		} else if c.lastState.PlayerState != "Playing" {
+			c.resumePending = true
+		}
+		if c.resumePending && s.Active {
+			c.pausedUntil, c.resumePending = time.Time{}, false
+		}
 		c.lastState = s
 		c.lastStateAt = now
 		c.haveState = true
@@ -719,7 +722,7 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 		}
 		// A changed sender must never receive a stale resume or volume request.
 		c.client = s.Client
-		c.pausedUntil = time.Time{}
+		c.pausedUntil, c.resumePending = time.Time{}, false
 		c.volumeReady = false
 		c.remotePending = false
 		c.nativeObserved = false
@@ -739,7 +742,7 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 		if !s.Available || s.Client == "" {
 			// The sender's control channel is gone: a remembered pause must not keep
 			// the indication lit after AirPlay has left.
-			c.pausedUntil = time.Time{}
+			c.pausedUntil, c.resumePending = time.Time{}, false
 		}
 	}
 	wasActive := c.active
@@ -955,7 +958,7 @@ func (c *sharedController) receiverLost(ctx context.Context, now time.Time) {
 	c.client, c.lastState = "", receiverState{}
 	c.volumeReady, c.remotePending, c.nativeObserved = false, false, false
 	c.pendingNative = -1
-	c.pausedUntil = time.Time{}
+	c.pausedUntil, c.resumePending = time.Time{}, false
 	c.playbackPausedNative, c.playbackRetryAt = false, time.Time{}
 	c.releaseNative()
 	c.duckUntil = time.Time{} // the receiver expires the last gain lease itself

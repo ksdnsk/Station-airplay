@@ -63,3 +63,61 @@ func TestSenderResumeClearsLocalPauseWindow(t *testing.T) {
 		t.Fatalf("artwork fill not restored: play=%t solid=%t", c.ledPlay.Load(), c.ledSolid.Load())
 	}
 }
+
+func TestSenderResumeAcrossPolls(t *testing.T) {
+	for _, order := range []string{"together", "active-first", "playing-first", "playing-first-timeout", "pause-again"} {
+		t.Run(order, func(t *testing.T) {
+			c, r, m := testControls()
+			c.station = &mockIndicationStation{mockStation: m}
+			off := false
+			c.cfg = controlsConfig{Voice: true, LEDs: true, SpectrumMode: "palette", Spectrum: &off}
+			c.spectrum = newSpectrumTap(t.TempDir())
+			c.spectrum.coverColor, c.spectrum.haveCoverColor = [3]float64{1, 0, 0}, true
+			r.s.Connected = true
+			ctx, now := context.Background(), time.Now()
+			tick := func(active bool, state string, paused bool) {
+				t.Helper()
+				now = now.Add(250 * time.Millisecond)
+				r.s.Active, r.s.PlayerState = active, state
+				if err := c.tick(ctx, now); err != nil {
+					t.Fatal(err)
+				}
+				if now.Before(c.pausedUntil) != paused || c.ledSolid.Load() == paused {
+					t.Fatalf("Active=%t PlayerState=%q: paused=%t solid=%t, want paused=%t", active, state, now.Before(c.pausedUntil), c.ledSolid.Load(), paused)
+				}
+			}
+			pause := func(id string) {
+				t.Helper()
+				e := speechEvent{Phase: "recognition", RequestID: id, Transcript: "пауза", Final: true}
+				if err := c.speech(ctx, e, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.speech(ctx, speechEvent{Phase: "idle"}, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tick(true, "Playing", false)
+			pause("first")
+			tick(true, "Playing", true) // reply from before the command
+			tick(false, "Paused", true)
+			switch order {
+			case "active-first":
+				tick(true, "Paused", true)
+			case "playing-first", "playing-first-timeout", "pause-again":
+				tick(false, "Playing", true)
+				tick(false, "Playing", true)
+				if order == "playing-first-timeout" {
+					r.fail = true
+					tick(true, "Playing", true) // only the cached reply is available
+					r.fail = false
+				}
+				if order == "pause-again" {
+					pause("second")
+					tick(true, "Playing", true)
+					tick(false, "Paused", true)
+				}
+			}
+			tick(true, "Playing", false)
+		})
+	}
+}
