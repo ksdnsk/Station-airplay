@@ -34,6 +34,13 @@ const (
 	station2CalmShare = 30 // percent of led_level for the steady fill
 )
 
+// The Station 2 LED framebuffer only reaches the LEDs on a write() or pwrite()
+// syscall, and a frame that is written once does not stay lit: the hardware
+// blanks a static image after a few seconds. Lava updates at 60 Hz and masks
+// this; solid artwork fills and the calm paused frame must be re-pushed while
+// the animator is parked.
+const station2FrameRefresh = 250 * time.Millisecond
+
 type framebufferLED struct {
 	mu            sync.Mutex
 	file          *os.File
@@ -48,6 +55,10 @@ type framebufferLED struct {
 	preview bool
 	// attach is a test hook. Production always uses attachAnimator.
 	attach func() error
+	// keepaliveStop is non-nil while the periodic frame refresh runs. It is
+	// protected by mu; the goroutine only rewrites lastFrame after a successful
+	// write while the LED animator is still parked.
+	keepaliveStop chan struct{}
 }
 
 type traceLease struct {
@@ -143,7 +154,43 @@ func (f *framebufferLED) ensureLocked() error {
 	if err := f.attach(); err != nil {
 		return errFramebufferBusy
 	}
+	f.startKeepaliveLocked()
 	return nil
+}
+
+// startKeepaliveLocked re-pushes the current frame so a static artwork fill or
+// the paused calm frame does not go dark. Caller holds f.mu.
+func (f *framebufferLED) startKeepaliveLocked() {
+	if f.keepaliveStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	f.keepaliveStop = stop
+	go func() {
+		ticker := time.NewTicker(station2FrameRefresh)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				f.mu.Lock()
+				if f.keepaliveStop == stop && f.tid != 0 && f.file != nil && len(f.lastFrame) > 0 {
+					_, _ = f.file.WriteAt(f.lastFrame, 0)
+				}
+				f.mu.Unlock()
+			}
+		}
+	}()
+}
+
+// stopKeepaliveLocked asks the refresh goroutine to exit; it may finish its
+// current write, so callers stop it while holding f.mu but never wait on f.mu.
+func (f *framebufferLED) stopKeepaliveLocked() {
+	if f.keepaliveStop != nil {
+		close(f.keepaliveStop)
+		f.keepaliveStop = nil
+	}
 }
 
 // attachAnimator freezes only the platformd LED thread. SIGSTOP would stop the
@@ -174,6 +221,7 @@ func (f *framebufferLED) attachAnimator() error {
 // detachAnimator resumes the station's own indication. It never paints black:
 // the firmware repaints its idle frame as soon as it is released.
 func (f *framebufferLED) detachAnimator() error {
+	f.stopKeepaliveLocked()
 	if f.tid == 0 {
 		return nil
 	}

@@ -701,6 +701,12 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 		c.ledSolid.Store(false)
 		return errors.New("invalid AirPlay volume")
 	}
+	// A sender-side resume (MA UI, another remote) must release our local
+	// voice-pause window too; otherwise the ring stays on the calm paused frame
+	// for the rest of the 30-minute window while audio is already playing.
+	if !stale && now.Before(c.pausedUntil) && s.Active && s.PlayerState == "Playing" && c.lastState.PlayerState != "Playing" {
+		c.pausedUntil = time.Time{}
+	}
 	if !stale {
 		c.lastState = s
 		c.lastStateAt = now
