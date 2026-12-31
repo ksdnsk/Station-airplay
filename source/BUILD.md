@@ -47,11 +47,16 @@ go test -race -count=1 ./...
 Из `source/`:
 
 ```sh
+supervisor=$(mktemp)
 GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 \
   go build -buildvcs=false -trimpath -ldflags='-s -w' \
-  -o ../bin/station-airplay .
+  -o "$supervisor" .
+install -m 755 "$supervisor" ../bin/station-airplay
+rm -f "$supervisor"
 cd ..
 ```
+
+UPX сохраняет Go build ID. Если собирать прямо поверх совпадающего упакованного файла, Go может оставить его без изменений. Поэтому сначала создаём новый ELF во временном файле.
 
 Получится один статический ARMv7-бинарник `bin/station-airplay`. `CGO_ENABLED=0` убирает зависимость самого супервизора от C-runtime; Shairport Sync и остальные дочерние программы всё ещё используют свои библиотеки. `-trimpath` убирает пути сборочной машины, `-s -w` — отладочные таблицы, `-buildvcs=false` — встраивание сведений VCS.
 
