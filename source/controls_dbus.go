@@ -309,6 +309,32 @@ func serveControlsUI(ctx context.Context, bus string, api *yamAPI, d yamDevice, 
 	}
 	return runControlLoop(ctx, c, api, cfg, groupEvents, buttonEvents, nil)
 }
+
+// Luna's speech reader waits up to 800 ms in IOHub. With a busy
+// two-core Street the local HTTP round trip can exceed the normal 1.2 s
+// budget. Use a separate, bounded long poll; volume and RGB keep their
+// short timeouts, and a failed poll still revokes the indication.
+func (a *yamAPI) nextSpeech(ctx context.Context, model string) (*speechEvent, error) {
+	api := *a
+	if model == "mango" && a.slowClient != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2400*time.Millisecond)
+		defer cancel()
+		api.client = a.slowClient
+	}
+	var event *speechEvent
+	err := api.requestContext(ctx, "POST", "/speech/next", map[string]any{}, &event)
+	if err != nil {
+		return nil, err
+	}
+	// A disconnected IOHub or a partial frame yields JSON null. Do not
+	// keep drawing from a stale idle snapshot while the receiver is active.
+	if model == "mango" && event == nil {
+		return &speechEvent{Phase: "unavailable"}, nil
+	}
+	return event, nil
+}
+
 func runControlLoop(ctx context.Context, c *sharedController, api *yamAPI, cfg controlsConfig, groupEvents <-chan groupMessage, buttonEvents <-chan struct{}, bridge *groupBridge) error {
 	defer func() {
 		stop, done := context.WithTimeout(context.Background(), time.Second)
@@ -325,8 +351,11 @@ func runControlLoop(ctx context.Context, c *sharedController, api *yamAPI, cfg c
 		go func() {
 			defer close(speechDone)
 			for ctx.Err() == nil {
-				var event *speechEvent
-				err := api.requestContext(ctx, "POST", "/speech/next", map[string]any{}, &event)
+				started := time.Now()
+				event, err := api.nextSpeech(ctx, c.device.Model)
+				if c.device.Model == "mango" && (err != nil || time.Since(started) > 1200*time.Millisecond) {
+					aliceButtonDebug("speech: poll ms=%d ok=%t timeout=%t", time.Since(started).Milliseconds(), err == nil, errors.Is(err, context.DeadlineExceeded))
+				}
 				if err == nil && event != nil {
 					delivery := speechDelivery{event: *event}
 					// Luna has one claim slot per plugin. A subsequent poll

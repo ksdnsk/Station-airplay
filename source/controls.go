@@ -23,7 +23,7 @@ type controlsConfig struct {
 	// been migrated through; missing means 2.1.4 or older.
 	DefaultsVersion int `json:"defaults_version,omitempty"`
 	// TimingMode is independent of shared-control capabilities. Empty means
-	// fast_audio: deliberately advance sound by 1.7 s on every model.
+	// fast_audio: use the profile-specific presentation offset.
 	TimingMode         string           `json:"timing_mode,omitempty"`
 	Equalizer          *equalizerConfig `json:"equalizer,omitempty"`
 	SpectrumBlackFloor *float64         `json:"spectrum_black_floor,omitempty"`
@@ -328,6 +328,27 @@ type sharedController struct {
 	rendererUpdate func(rendererControlState)
 }
 
+// On Street a successful RGB write detaches the firmware triggers. Merely
+// stopping the animator leaves a latched frame. Luna's Mango backend restores
+// only an unchanged zone. Serialize Off with the animator's final write and
+// retain ownership on error so the next idle tick can retry.
+func (c *sharedController) releaseMango(ctx context.Context) error {
+	c.ledPlay.Store(false)
+	c.ledSolid.Store(false)
+	c.ledMu.Lock()
+	defer c.ledMu.Unlock()
+	// An animation write can succeed even when a simultaneous control
+	// write failed. Also check the last frame acknowledged by Luna.
+	if !c.ledOwned && !c.output.held() {
+		return nil
+	}
+	if err := c.writeLEDOff(ctx); err != nil {
+		return err
+	}
+	c.ledOwned, c.ledState = false, ""
+	return nil
+}
+
 func (c *sharedController) speech(ctx context.Context, e speechEvent, now time.Time) error {
 	if e.Phase != "idle" {
 		// Stop the 20 Hz writer before releasing the framebuffer. Otherwise
@@ -335,6 +356,11 @@ func (c *sharedController) speech(ctx context.Context, e speechEvent, now time.T
 		c.ledPlay.Store(false)
 		c.ledSolid.Store(false)
 		c.preview.gate(now, false, "Alice active")
+		if c.device.Model == "mango" {
+			if err := c.releaseMango(ctx); err != nil {
+				aliceButtonDebug("led: Mango release failed: %v", err)
+			}
+		}
 	}
 	// Enum names come from the public Quasar AliceState schema. A lost IPC
 	// observer is UNKNOWN, never fabricated IDLE. Gain also expires in receiver.
@@ -355,7 +381,9 @@ func (c *sharedController) speech(ctx context.Context, e speechEvent, now time.T
 	default:
 		c.aliceIdle = false
 		c.speechFreshUntil = time.Time{}
-		c.ledOwned = false
+		if c.device.Model != "mango" {
+			c.ledOwned = false
+		}
 		c.ledState = ""
 		c.ledSuspended = true
 		c.yieldRing(ctx)
@@ -365,7 +393,9 @@ func (c *sharedController) speech(ctx context.Context, e speechEvent, now time.T
 		return nil
 	}
 	c.ledSuspended = true
-	c.ledOwned = false // do NOT send Off over Alice's freshly acquired indication.
+	if c.device.Model != "mango" {
+		c.ledOwned = false // Do not blank Alice's overlay on other backends.
+	}
 	c.ledState = ""
 	c.yieldRing(ctx)
 	var gainErr error
@@ -687,8 +717,7 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 			c.ledSolid.Store(false)
 			return err
 		default:
-			c.receiverLost(ctx, now)
-			return err
+			return errors.Join(err, c.receiverLost(ctx, now))
 		}
 	} else {
 		c.stateFailures = 0
@@ -795,6 +824,9 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 			c.preview.gate(now, volumeOK && c.cfg.LEDs && c.aliceIdle && !now.Before(c.ledQuietUntil), reason)
 			return nil
 		}
+		if c.device.Model == "mango" {
+			return c.releaseMango(ctx)
+		}
 		c.releaseRing(ctx)
 		if c.ledOwned {
 			c.ledOwned = false
@@ -858,6 +890,9 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 	fresh := now.Before(c.speechFreshUntil) || c.active || leased
 	ledAllowed := c.cfg.LEDs && c.rendererUpdate == nil && c.ledCount > 0 && c.aliceIdle && fresh && !c.ledSuspended && !now.Before(c.ledQuietUntil)
 	if !ledAllowed {
+		if c.device.Model == "mango" {
+			return errors.Join(playbackErr, nativeErr, volumeErr, c.releaseMango(ctx))
+		}
 		c.ledPlay.Store(false)
 		c.ledSolid.Store(false)
 	}
@@ -950,7 +985,7 @@ func (c *sharedController) tick(ctx context.Context, now time.Time) (retErr erro
 
 // A cached playing session can own both a kernel lock and a framebuffer
 // lease. Dropping the bookkeeping alone would leave the LED animator paused.
-func (c *sharedController) receiverLost(ctx context.Context, now time.Time) {
+func (c *sharedController) receiverLost(ctx context.Context, now time.Time) error {
 	c.playbackLock.release()
 	c.preview.gate(now, false, "receiver unavailable")
 	c.buttonSession.Store(false)
@@ -964,6 +999,10 @@ func (c *sharedController) receiverLost(ctx context.Context, now time.Time) {
 	c.duckUntil = time.Time{} // the receiver expires the last gain lease itself
 	c.ledPlay.Store(false)
 	c.ledSolid.Store(false)
+	c.ledSuspended = true
+	if c.device.Model == "mango" {
+		return c.releaseMango(ctx)
+	}
 	c.ledMu.Lock()
 	defer c.ledMu.Unlock()
 	if _, leased := c.station.(ringReleaser); leased {
@@ -971,7 +1010,8 @@ func (c *sharedController) receiverLost(ctx context.Context, now time.Time) {
 	} else if c.ledOwned && c.aliceIdle {
 		_ = c.writeLEDOff(ctx)
 	}
-	c.ledOwned, c.ledState, c.ledSuspended = false, "", true
+	c.ledOwned, c.ledState = false, ""
+	return nil
 }
 
 // refreshDucking renews or releases the stream-gain lease with its own short
@@ -1170,7 +1210,9 @@ func (c *sharedController) close(ctx context.Context) {
 	if c.cfg.Ducking {
 		_ = c.receiver.Gain(ctx, 100, 0)
 	}
-	if c.ledOwned {
+	if c.device.Model == "mango" {
+		_ = c.releaseMango(ctx)
+	} else if c.ledOwned {
 		_ = c.writeLEDOff(ctx)
 		c.ledOwned = false
 		c.ledState = ""

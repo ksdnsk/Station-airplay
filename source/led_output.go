@@ -40,6 +40,12 @@ func (s *ledOutput) record(colors []string, bands [4]float64, released bool, err
 	s.colors = append([]string(nil), colors...)
 }
 
+func (s *ledOutput) held() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sequence != 0 && !s.released
+}
+
 func (s *ledOutput) snapshot(now time.Time) ledOutputSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()

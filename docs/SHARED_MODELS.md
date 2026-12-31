@@ -29,7 +29,7 @@ ABI — формат исполняемых программ и библиоте
 | `yandexmicro` | ARMhf | `plug:dmix_spk` | Общий микшер |
 | `yandexmini`, `YandexStationMini` | ARMhf | `softvol` | Общий микшер; ALSA из `/system/vendor/quasar/libs/libasound.so.2`; сплошная индикация цветом обложки на шести RGB-зонах логотипа |
 | `yandexstation_3` | ARMhf | `speakers` | Общий микшер; пакетный D-Bus |
-| `mango` | ARMhf | `speakers` | Общий микшер; индикация через sysfs (4 кольца, 3 логотипа) |
+| `mango` | ARMhf | `default` | Общий микшер. Нужна Luna с поддержкой конкретной ревизии: 4 элемента кольца и 3 логотипа либо только 3 логотипа. Для фазы Алисы на Стрит с `armv7l` нужен источник `iohub_clients` в Luna. |
 | `bergamot`, `yandexmini3` | ARMhf | `speakers` | Общий микшер и shared-визуализатор при наличии часов, шести RGB-зон и поддержки Luna |
 | `yandexmini_3_pro` | AArch64 | `speakers` | Общий микшер; отдельный receiver ABI |
 | `yandexmidi` | ARMhf | `speakers` | Общий микшер; копия PCM для визуализатора Миди |

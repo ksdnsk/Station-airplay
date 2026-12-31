@@ -41,6 +41,7 @@ class IntegrityTests(unittest.TestCase):
                 self.assertEqual(pkg.sha256_file(ROOT / path), digest)
         receiver = (ROOT / "bin/shairport-sync-ap2").read_bytes()
         self.assertIn(b"org.gnome.ShairportSync.Busy", receiver)
+        self.assertIn(b"alsa: XRUN before writing", receiver)
         self.assertEqual(int.from_bytes(receiver[18:20], "little"), 40)
 
     def test_valid_modes_and_complete_hashes(self):

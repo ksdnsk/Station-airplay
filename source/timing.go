@@ -32,5 +32,11 @@ func (p stationProfile) latencyOffset() float64 {
 	if p.timingMode == timingSynchronized {
 		return 0
 	}
+	// Classic senders can advertise just 1.75 s. A 1.7 s advance
+	// leaves 50 ms for a 100 ms backend and Mango's shared mixer.
+	// Keep 250 ms on Street; synchronized playback is unchanged.
+	if len(p.models) == 1 && p.models[0] == "mango" {
+		return -1.5
+	}
 	return -1.7
 }
